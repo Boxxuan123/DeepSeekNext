@@ -1,0 +1,8 @@
+{
+  "src": [
+    "pages/Index",
+    "pages/ChatRenderPreview",
+    "pages/SettingsPage",
+    "pages/ConversationSearchPage"
+  ]
+}

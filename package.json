@@ -1,0 +1,16 @@
+{
+  "name": "deepseek-next",
+  "version": "1.3.1",
+  "private": true,
+  "description": "Offline tests for the unofficial HarmonyOS UI and rendering playground.",
+  "author": "boxxuan",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --test tools/chat-render/markdown.test.mjs tools/chat-render/math-preparation.test.mjs tools/chat-render/math-transport.test.mjs tools/chat-render/message-source.test.mjs tools/chat-render/scroll-policy.test.mjs tools/chat-render/voice-controller.test.mjs",
+    "test:browser": "node --test tools/chat-render/math-render.test.mjs"
+  }
+}

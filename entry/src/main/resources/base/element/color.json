@@ -1,0 +1,29 @@
+{
+  "color": [
+    {
+      "name": "start_window_background",
+      "value": "#FFFFFF"
+    },
+    { "name": "chat_background", "value": "#FFFFFF" },
+    { "name": "chat_sidebar_background", "value": "#F7F8FA" },
+    { "name": "chat_settings_background", "value": "#F3F4F6" },
+    { "name": "chat_surface", "value": "#F2F3F5" },
+    { "name": "chat_composer_background", "value": "#F4F5F7" },
+    { "name": "chat_surface_raised", "value": "#FFFFFF" },
+    { "name": "chat_user_bubble", "value": "#EFF3FA" },
+    { "name": "chat_border", "value": "#DCE0E6" },
+    { "name": "chat_border_strong", "value": "#CBD0D8" },
+    { "name": "chat_text_primary", "value": "#1B1D21" },
+    { "name": "chat_text_secondary", "value": "#5D626C" },
+    { "name": "chat_text_tertiary", "value": "#7D838D" },
+    { "name": "chat_accent", "value": "#356BE6" },
+    { "name": "chat_accent_text", "value": "#315EC6" },
+    { "name": "chat_accent_surface", "value": "#E8EFFD" },
+    { "name": "chat_danger", "value": "#D4424A" },
+    { "name": "chat_on_accent", "value": "#FFFFFF" },
+    { "name": "chat_code_background", "value": "#F7F8FA" },
+    { "name": "chat_code_header", "value": "#ECEFF3" },
+    { "name": "chat_table_alternate", "value": "#FAFBFC" },
+    { "name": "chat_inline_code", "value": "#F0F1F4" }
+  ]
+}
