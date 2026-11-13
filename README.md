@@ -43,13 +43,11 @@
 - HarmonyOS SDK 26.0.0
 - Node.js 18 或更高版本（运行测试）
 
-应用包名为 `com.boxxuan.deepseeknext`，当前版本为 `1.3.1`。
-
 ## 构建
 
 1. 使用 DevEco Studio 打开项目。
 2. 首次配置时，复制 `build-profile.example.json5` 为 `build-profile.json5`。
-3. 在 DevEco Studio 中配置本机签名证书和 Profile，包名须对应 `com.boxxuan.deepseeknext`。
+3. 在 DevEco Studio 中配置本机签名证书和 Profile。
 4. 选择 HarmonyOS 设备或模拟器，执行 Debug 或 Release 构建。
 
 `build-profile.json5` 为本地签名配置，不随仓库提交。已有本地配置时直接使用，不要用示例文件覆盖；证书、密码和本地 SDK 路径也应留在本机。
