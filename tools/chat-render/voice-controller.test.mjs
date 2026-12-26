@@ -40,25 +40,22 @@ function harness({ startGate, state: overrides = {} } = {}) {
   const sent = [];
   const animations = [];
   const context = { name: 'ability-context' };
-  let speech;
+  let speech = { starts: [] };
   class OfflineSpeechInput {
     constructor() {
       speech = this;
       this.starts = [];
       this.stops = 0;
       this.cancels = 0;
-      this.listening = false;
     }
     async start(hostContext, callbacks) {
       this.starts.push(hostContext);
       this.callbacks = callbacks;
       if (startGate) await startGate.promise;
-      this.listening = true;
-      return true;
+      if (!this.stops && !this.cancels) callbacks.onRecording();
     }
-    async stop() { this.stops += 1; this.listening = false; }
-    async cancel() { this.cancels += 1; this.listening = false; }
-    isListening() { return this.listening; }
+    stop() { this.stops += 1; }
+    cancel() { this.cancels += 1; }
   }
   const exports = {};
   vm.runInNewContext(compiled.outputText, {
@@ -92,7 +89,7 @@ function harness({ startGate, state: overrides = {} } = {}) {
     attachmentsBusy() { return false; }
   });
   return {
-    controller, state, speech, timers, notices, sent, animations, context,
+    controller, state, get speech() { return speech; }, timers, notices, sent, animations, context,
     get focusClears() { return focusClears; },
     advance(milliseconds) {
       now += milliseconds;
@@ -216,14 +213,16 @@ for (const input of ['draft', 'voice']) {
   });
 }
 
-test('release during startup hides recording immediately and stops when startup later finishes', async () => {
+test('release during startup stops capture immediately without dropping queued recognition', async () => {
   const startGate = deferred();
   const h = harness({ startGate, state: { voiceMode: true } });
   h.controller.handleVoiceTouch(touch(TouchType.Down));
   assert.equal(h.state.voiceListening, true);
+  assert.equal(h.state.voicePreparing, true);
   h.controller.handleVoiceTouch(touch(TouchType.Up));
   assert.equal(h.state.voiceListening, false);
-  assert.equal(h.speech.stops, 0, 'Wait for the recognizer to finish starting before stopping it');
+  assert.equal(h.speech.stops, 1);
+  assert.equal(h.state.voicePreparing, false);
   startGate.resolve();
   await settle();
   assert.equal(h.speech.stops, 1);
@@ -233,19 +232,58 @@ test('release during startup hides recording immediately and stops when startup 
   assert.deepEqual(h.sent, ['启动完成后收尾的内容']);
 });
 
-test('page cleanup stops speech and discards recognition callbacks from the old session', async () => {
+test('page cleanup cancels speech and discards recognition callbacks from the old session', async () => {
   const h = harness({ state: { voiceMode: true } });
   h.controller.handleVoiceTouch(touch(TouchType.Down));
   await settle();
   h.speech.callbacks.onFinal('离开页面前的内容');
   h.state.pageVisible = false;
   h.controller.stopVoiceInput();
-  assert.equal(h.speech.stops, 1);
+  assert.equal(h.speech.cancels, 1);
   assert.equal(h.state.voiceListening, false);
   h.speech.callbacks.onFinal('离开页面后的迟到结果');
   h.speech.callbacks.onComplete();
   assert.deepEqual(h.sent, []);
   assert.deepEqual(h.notices, []);
+});
+
+test('finalized clauses survive revisions to the next clause and cumulative results', () => {
+  for (const [last, expected] of [
+    ['明天的天气', '请帮我查明天的天气'],
+    ['请帮我查明天的天气', '请帮我查明天的天气'],
+    ['', '请帮我查明天']
+  ]) {
+    const h = harness({ state: { voiceMode: true } });
+    h.controller.handleVoiceTouch(touch(TouchType.Down));
+    const speech = h.speech.callbacks;
+    speech.onPartial('请吧');
+    speech.onFinal('请帮我查');
+    speech.onPartial('今');
+    speech.onPartial('明天');
+    h.controller.handleVoiceTouch(touch(TouchType.Up));
+    speech.onFinal(last);
+    speech.onComplete();
+    speech.onComplete();
+    assert.deepEqual(h.sent, [expected]);
+  }
+});
+
+test('late callbacks from a cancelled press cannot send or reset a new recording', () => {
+  const h = harness({ state: { voiceMode: true } });
+  h.controller.handleVoiceTouch(touch(TouchType.Down));
+  const old = h.speech.callbacks;
+  h.controller.handleVoiceTouch(touch(TouchType.Cancel));
+  h.controller.handleVoiceTouch(touch(TouchType.Down));
+  h.speech.callbacks.onFinal('新的');
+  old.onFinal('上一次的');
+  old.onComplete();
+  old.onError('迟到错误');
+  assert.equal(h.state.voiceListening, true);
+  h.controller.handleVoiceTouch(touch(TouchType.Up));
+  h.speech.callbacks.onFinal('内容');
+  h.speech.callbacks.onComplete();
+  assert.deepEqual(h.sent, ['新的内容']);
+  assert.deepEqual(h.notices, ['已取消语音输入']);
 });
 
 test('page cleanup cancels a pending default-input hold before recording starts', () => {

@@ -90,6 +90,7 @@ export struct ChatPageLayout {
       }
       if (this.state.voiceListening) {
         VoiceRecordingOverlay({
+          preparing: this.state.voicePreparing,
           cancelArmed: this.state.voiceCancelArmed,
           level: this.state.voiceLevel,
           safeBottom: this.getUIContext().px2vp(this.safeInsetsPx.bottom)

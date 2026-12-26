@@ -27,7 +27,6 @@ export struct ChatComposer {
   @Prop attachments: ComposerAttachment[] = [];
   @Prop attachmentsBusy: boolean = false;
   @State private editing: boolean = false;
-  @State private inputHeight: number = 47;
   private collapseTimer: number = -1;
   onSend: () => void = () => {
   };
@@ -96,16 +95,13 @@ export struct ChatComposer {
     return this.expanded() ? 26 : 29;
   }
 
-  private surfaceHeight(): number {
-    return this.expanded() ? this.inputHeight + 38 : (this.voiceMode ? 47 : 44);
-  }
-
   private inputAlignRules(): AlignRuleOption {
     if (this.expanded()) {
+      // A vertical anchor to the container would prevent wrapContent from
+      // measuring the TextArea at its natural height.
       return {
         left: { anchor: '__container__', align: HorizontalAlign.Start },
-        right: { anchor: '__container__', align: HorizontalAlign.End },
-        top: { anchor: '__container__', align: VerticalAlign.Top }
+        right: { anchor: '__container__', align: HorizontalAlign.End }
       };
     }
     return {
@@ -139,10 +135,6 @@ export struct ChatComposer {
       left: { anchor: '__container__', align: HorizontalAlign.Start },
       center: { anchor: '__container__', align: VerticalAlign.Center }
     };
-  }
-
-  private controlsLayer(): number {
-    return this.expanded() ? 0 : 1;
   }
 
   private canSend(): boolean {
@@ -259,7 +251,7 @@ export struct ChatComposer {
     .padding(this.expanded() ? { left: 8, right: 8, top:6,bottom:6 } : 8)
     .borderRadius("50%")
     .attributeModifier(new ComposerToggleStyle(this.state.deepThinking))
-    .zIndex(this.controlsLayer())
+    .zIndex(1)
     .focusOnTouch(false)
     .animation({ duration: 180, delay: this.expanded() ? 60 : 0, curve: Curve.EaseInOut })
     .onChange((isOn: boolean) => {
@@ -294,7 +286,7 @@ export struct ChatComposer {
     .padding(this.expanded() ? { left: 8, right: 8, top:6,bottom:6 } : 8)
     .borderRadius("50%")
     .attributeModifier(new ComposerToggleStyle(this.state.searchEnabled))
-    .zIndex(this.controlsLayer())
+    .zIndex(1)
     .focusOnTouch(false)
     .animation({ duration: 180, delay: this.expanded() ? 60 : 0, curve: Curve.EaseInOut })
     .onChange((isOn: boolean) => {
@@ -362,15 +354,9 @@ export struct ChatComposer {
     .width(this.expanded() ? '100%' : 'auto')
     .id('ComposerInput')
     .alignRules(this.inputAlignRules())
-    .zIndex(this.expanded() ? 1 : 0)
-    .margin(this.expanded() ? { bottom: 38 } : { left: 8, right: 8 })
+    .padding({ bottom: this.expanded() ? 38 : 0 })
+    .margin(this.expanded() ? 0 : { left: 8, right: 8 })
     .animation({ duration: 180, delay: this.expanded() ? 60 : 0, curve: Curve.EaseInOut })
-    .onAreaChange((_oldArea: Area, area: Area) => {
-      const height: number = Number(area.height);
-      if (Number.isFinite(height) && height >= 47 && Math.abs(height - this.inputHeight) > 0.5) {
-        this.inputHeight = height;
-      }
-    })
   }
 
   @Builder
@@ -450,7 +436,7 @@ export struct ChatComposer {
     .width(LayoutPolicy.wrapContent)
     .id('ComposerActions')
     .alignRules(this.actionAlignRules())
-    .zIndex(this.controlsLayer())
+    .zIndex(1)
     .animation({ duration: 180, delay: this.expanded() ? 0 : 60, curve: Curve.EaseInOut })
   }
 
@@ -463,7 +449,7 @@ export struct ChatComposer {
     .width(LayoutPolicy.wrapContent)
     .id('ComposerToggles')
     .alignRules(this.togglesAlignRules())
-    .zIndex(this.controlsLayer())
+    .zIndex(1)
     .animation({ duration: 180, delay: this.expanded() ? 0 : 60, curve: Curve.EaseInOut })
   }
 
@@ -475,7 +461,7 @@ export struct ChatComposer {
       this.actionButtons()
     }
     .width('100%')
-    .height(this.surfaceHeight())
+    .height(this.expanded() ? LayoutPolicy.wrapContent : (this.voiceMode ? 47 : 44))
     .clip(true)
     .animation({ duration: 240, curve: Curve.EaseInOut })
   }

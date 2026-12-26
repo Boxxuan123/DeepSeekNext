@@ -1,5 +1,6 @@
 @Component
 export struct VoiceRecordingOverlay {
+  @Prop preparing: boolean = false;
   @Prop cancelArmed: boolean = false;
   @Prop level: number = 0;
   @Prop safeBottom: number = 0;
@@ -119,7 +120,7 @@ export struct VoiceRecordingOverlay {
       this.cancelGlow()
       Column() {
         Blank().layoutWeight(1)
-        Text(this.cancelArmed ? '松手取消' : '松手发送，上滑取消')
+        Text(this.cancelArmed ? '松手取消' : (this.preparing ? '正在准备麦克风…' : '松手发送，上滑取消'))
           .id('VoiceRecordingHint')
           .fontSize(14)
           .fontWeight(FontWeight.Regular)

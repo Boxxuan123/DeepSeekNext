@@ -12,7 +12,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/HarmonyOS-API%2026-1677FF?style=flat-square" alt="HarmonyOS API 26">
   <img src="https://img.shields.io/badge/ArkTS-ArkUI-0B0B0D?style=flat-square" alt="ArkTS 与 ArkUI">
-  <img src="https://img.shields.io/badge/Version-1.3.1-4D6BFE?style=flat-square" alt="版本 1.3.1">
+  <img src="https://img.shields.io/badge/Version-1.3.2-4D6BFE?style=flat-square" alt="版本 1.3.2">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2EA44F?style=flat-square" alt="MIT 许可证"></a>
 </p>
 

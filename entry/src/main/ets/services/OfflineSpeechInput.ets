@@ -3,6 +3,7 @@ import { audio } from '@kit.AudioKit';
 import { speechRecognizer } from '@kit.CoreSpeechKit';
 
 export interface OfflineSpeechInputCallbacks {
+  onRecording: () => void;
   onPartial: (text: string) => void;
   onFinal: (text: string) => void;
   onComplete: () => void;
@@ -25,66 +26,41 @@ export class OfflineSpeechInput {
 
   private engine: speechRecognizer.SpeechRecognitionEngine | undefined;
   private capturer: audio.AudioCapturer | undefined;
-  private sessionId: string = '';
-  private listening: boolean = false;
+  private readonly sessionId: string = `voice-${Date.now()}`;
+  private stopped: boolean = false;
+  private closed: boolean = false;
+  private engineReady: boolean = false;
+  private microphoneReady: boolean = false;
   private pendingAudio: Uint8Array = new Uint8Array(0);
+  private chunks: Uint8Array[] = [];
   private callbacks: OfflineSpeechInputCallbacks | undefined;
-  private cleanupTimer: number = -1;
+  private timeout: number = -1;
+  private drainTimer: number = -1;
   private lastLevelTime: number = 0;
 
   private readonly readDataCallback = (data: ArrayBuffer): void => {
-    this.appendAudio(data);
+    if (!this.closed && !this.stopped && data.byteLength > 0) {
+      this.appendAudio(data);
+    }
   };
 
-  async start(context: common.UIAbilityContext, callbacks: OfflineSpeechInputCallbacks): Promise<boolean> {
-    if (this.listening) {
-      return true;
-    }
+  // Each press owns a separate instance, including its pending native promises.
+  async start(context: common.UIAbilityContext, callbacks: OfflineSpeechInputCallbacks): Promise<void> {
     this.callbacks = callbacks;
-    this.clearCleanupTimer();
-    await this.releaseResources();
-    this.lastLevelTime = 0;
-
-    if (!await this.requestMicrophonePermission(context)) {
-      this.callbacks?.onError('未获得麦克风权限，无法使用语音输入');
-      return false;
+    if (!canIUse('SystemCapability.Multimedia.Audio.Core') || !canIUse('SystemCapability.Multimedia.Audio.Capturer')) {
+      this.fail('当前设备不支持麦克风录音');
+      return;
     }
-
-    const sessionId: string = `voice-${Date.now()}`;
+    if (!await this.requestMicrophonePermission(context)) {
+      this.fail('未获得麦克风权限，无法使用语音输入');
+      return;
+    }
+    if (this.closed) {
+      return;
+    }
+    this.timeout = setTimeout(() => this.fail('离线语音输入启动超时，请重试'), 8000);
     try {
-      const engine: speechRecognizer.SpeechRecognitionEngine = await speechRecognizer.createEngine({
-        language: 'zh-CN',
-        online: 1,
-        extraParams: { locate: 'CN', recognizerMode: 'short' }
-      });
-      this.engine = engine;
-      this.sessionId = sessionId;
-      engine.setListener({
-        onStart: (_id: string, _message: string): void => {},
-        onEvent: (_id: string, _code: number, _message: string): void => {},
-        onResult: (id: string, result: speechRecognizer.SpeechRecognitionResult): void => {
-          if (id !== this.sessionId || !result.result) {
-            return;
-          }
-          if (result.isFinal || result.isLast) {
-            this.callbacks?.onFinal(result.result);
-          } else {
-            this.callbacks?.onPartial(result.result);
-          }
-        },
-        onComplete: (id: string, _message: string): void => {
-          if (id === this.sessionId) {
-            this.finishFromEngine();
-          }
-        },
-        onError: (id: string, _errorCode: number, _message: string): void => {
-          if (id === this.sessionId) {
-            this.failFromEngine();
-          }
-        }
-      });
-
-      const capturer: audio.AudioCapturer = await audio.createAudioCapturer({
+      const capture = audio.createAudioCapturer({
         streamInfo: {
           samplingRate: OfflineSpeechInput.SAMPLE_RATE,
           channels: audio.AudioChannel.CHANNEL_1,
@@ -96,11 +72,77 @@ export class OfflineSpeechInput {
           capturerFlags: 0
         }
       });
+      this.startEngine();
+      const capturer = await capture;
+      if (this.closed) {
+        await capturer.release();
+        return;
+      }
       this.capturer = capturer;
-      this.pendingAudio = new Uint8Array(0);
+      // readData may arrive before start() resolves or before CoreSpeechKit
+      // calls onStart. Copy those first frames while the input buffer is valid.
       capturer.on('readData', this.readDataCallback);
+      await capturer.start();
+      if (!this.closed && !this.stopped) {
+        this.microphoneReady = true;
+        if (this.engineReady) {
+          clearTimeout(this.timeout);
+        }
+        this.callbacks?.onRecording();
+      }
+    } catch (_) {
+      this.fail('麦克风启动失败，请检查系统麦克风权限');
+    }
+  }
+
+  private async startEngine(): Promise<void> {
+    try {
+      const engine: speechRecognizer.SpeechRecognitionEngine = await speechRecognizer.createEngine({
+        language: 'zh-CN',
+        online: 1,
+        extraParams: { locate: 'CN', recognizerMode: 'short' }
+      });
+      if (this.closed) {
+        engine.shutdown();
+        return;
+      }
+      this.engine = engine;
+      engine.setListener({
+        onStart: (id: string, _message: string): void => {
+          if (this.closed || id !== this.sessionId || this.engineReady) {
+            return;
+          }
+          if (this.microphoneReady || this.stopped) {
+            clearTimeout(this.timeout);
+          }
+          this.engineReady = true;
+          this.drainAudio();
+        },
+        onEvent: (_id: string, _code: number, _message: string): void => {},
+        onResult: (id: string, result: speechRecognizer.SpeechRecognitionResult): void => {
+          if (this.closed || id !== this.sessionId || !result.result) {
+            return;
+          }
+          if (result.isFinal || result.isLast) {
+            this.callbacks?.onFinal(result.result);
+          } else {
+            this.callbacks?.onPartial(result.result);
+          }
+        },
+        onComplete: (id: string, _message: string): void => {
+          if (!this.closed && id === this.sessionId) {
+            this.close(false);
+            this.callbacks?.onComplete();
+          }
+        },
+        onError: (id: string, _code: number, _message: string): void => {
+          if (id === this.sessionId) {
+            this.fail('离线语音识别失败，请稍后重试');
+          }
+        }
+      });
       engine.startListening({
-        sessionId: sessionId,
+        sessionId: this.sessionId,
         audioInfo: {
           audioType: 'pcm',
           sampleRate: OfflineSpeechInput.SAMPLE_RATE,
@@ -108,69 +150,53 @@ export class OfflineSpeechInput {
           sampleBit: OfflineSpeechInput.SAMPLE_BITS
         }
       });
-      await capturer.start();
-      this.listening = true;
-      return true;
     } catch (_) {
-      await this.releaseResources();
-      this.callbacks?.onError('离线语音输入启动失败，请检查系统麦克风权限');
-      return false;
+      this.fail('离线语音输入启动失败，请稍后重试');
     }
   }
 
-  async stop(): Promise<void> {
-    const engine: speechRecognizer.SpeechRecognitionEngine | undefined = this.engine;
-    const sessionId: string = this.sessionId;
-    const shouldFinish: boolean = this.listening && engine !== undefined && sessionId.length > 0;
-    this.listening = false;
-    await this.releaseCapturer();
-    this.pendingAudio = new Uint8Array(0);
-    if (shouldFinish && engine !== undefined) {
-      try {
-        engine.finish(sessionId);
-        this.scheduleEngineCleanup(engine, sessionId);
-        return;
-      } catch (_) {
-        // Fall through to release the recognizer when finishing fails.
-      }
+  stop(): void {
+    if (this.closed || this.stopped) {
+      return;
     }
-    this.releaseEngine(engine, sessionId);
+    if (!this.capturer) {
+      this.fail('录音时间太短，请在麦克风就绪后说话');
+      return;
+    }
+    this.stopped = true;
+    if (this.engineReady) {
+      clearTimeout(this.timeout);
+    }
+    this.releaseCapturer();
+    if (this.pendingAudio.length > 0) {
+      const last: Uint8Array = new Uint8Array(OfflineSpeechInput.AUDIO_CHUNK_BYTES);
+      last.set(this.pendingAudio);
+      this.chunks.push(last);
+      this.pendingAudio = new Uint8Array(0);
+    }
+    this.drainAudio();
   }
 
-  async cancel(): Promise<void> {
-    const engine: speechRecognizer.SpeechRecognitionEngine | undefined = this.engine;
-    const sessionId: string = this.sessionId;
-    this.listening = false;
-    await this.releaseCapturer();
-    this.pendingAudio = new Uint8Array(0);
-    if (engine && sessionId.length > 0) {
-      try {
-        engine.cancel(sessionId);
-      } catch (_) {
-        // The recognizer may already have completed or been reclaimed.
-      }
-    }
-    this.releaseEngine(engine, sessionId);
-  }
-
-  isListening(): boolean {
-    return this.listening;
+  cancel(): void {
+    this.close(true);
   }
 
   private async requestMicrophonePermission(context: common.UIAbilityContext): Promise<boolean> {
     try {
       const manager = abilityAccessCtrl.createAtManager();
+      const tokenId: number = context.applicationInfo.accessTokenId;
+      if (tokenId > 0 && manager.checkAccessTokenSync(tokenId, OfflineSpeechInput.MICROPHONE_PERMISSION) ===
+        abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED) {
+        return true;
+      }
       const result = await manager.requestPermissionsFromUser(context, [OfflineSpeechInput.MICROPHONE_PERMISSION]);
-      return result.authResults.length > 0 && result.authResults[0] === 0;
+      return result.authResults[0] === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
     } catch (_) {
       return false;
     }
   }
 
   private appendAudio(data: ArrayBuffer): void {
-    if (!this.listening || !this.engine || !this.sessionId || data.byteLength === 0) {
-      return;
-    }
     this.reportAudioLevel(data);
     const incoming: Uint8Array = new Uint8Array(data);
     const combined: Uint8Array = new Uint8Array(this.pendingAudio.length + incoming.length);
@@ -178,16 +204,41 @@ export class OfflineSpeechInput {
     combined.set(incoming, this.pendingAudio.length);
     let offset: number = 0;
     while (combined.length - offset >= OfflineSpeechInput.AUDIO_CHUNK_BYTES) {
-      const chunk: Uint8Array = combined.slice(offset, offset + OfflineSpeechInput.AUDIO_CHUNK_BYTES);
-      try {
-        this.engine.writeAudio(this.sessionId, chunk);
-      } catch (_) {
-        this.failFromEngine();
-        return;
-      }
+      this.chunks.push(combined.slice(offset, offset + OfflineSpeechInput.AUDIO_CHUNK_BYTES));
       offset += OfflineSpeechInput.AUDIO_CHUNK_BYTES;
     }
     this.pendingAudio = combined.slice(offset);
+    this.drainAudio();
+  }
+
+  private drainAudio(): void {
+    if (this.closed || !this.engineReady || !this.engine || this.drainTimer !== -1) {
+      return;
+    }
+    try {
+      const chunk = this.chunks.shift();
+      if (chunk) {
+        this.engine.writeAudio(this.sessionId, chunk);
+        if (this.closed) {
+          return;
+        }
+        // Play the startup backlog in 40 ms PCM frames instead of bursting it
+        // into the recognizer or discarding it when the finger is released.
+        if (this.chunks.length > 0) {
+          this.drainTimer = setTimeout(() => {
+            this.drainTimer = -1;
+            this.drainAudio();
+          }, 40);
+          return;
+        }
+      }
+      if (this.stopped) {
+        this.timeout = setTimeout(() => this.fail('离线语音识别超时，请重试'), 5000);
+        this.engine.finish(this.sessionId);
+      }
+    } catch (_) {
+      this.fail('离线语音识别失败，请稍后重试');
+    }
   }
 
   private reportAudioLevel(data: ArrayBuffer): void {
@@ -211,28 +262,39 @@ export class OfflineSpeechInput {
     this.callbacks.onLevel(Math.min(1, Math.sqrt(rms) * 2));
   }
 
-  private finishFromEngine(): void {
-    if (!this.engine) {
+  private fail(message: string): void {
+    if (!this.closed) {
+      this.close(true);
+      this.callbacks?.onError(message);
+    }
+  }
+
+  private close(cancel: boolean): void {
+    if (this.closed) {
       return;
     }
-    this.listening = false;
-    this.releaseCapturer();
-    this.callbacks?.onComplete();
-    this.scheduleEngineCleanup(this.engine, this.sessionId);
-  }
-
-  private failFromEngine(): void {
-    this.listening = false;
-    this.releaseCapturer();
-    this.callbacks?.onError('离线语音识别失败，请稍后重试');
-    this.releaseEngine(this.engine, this.sessionId);
-  }
-
-  private async releaseResources(): Promise<void> {
-    this.listening = false;
-    await this.releaseCapturer();
-    this.releaseEngine(this.engine, this.sessionId);
+    this.closed = true;
+    clearTimeout(this.timeout);
+    clearTimeout(this.drainTimer);
+    this.chunks = [];
     this.pendingAudio = new Uint8Array(0);
+    this.releaseCapturer();
+    const engine = this.engine;
+    this.engine = undefined;
+    if (engine) {
+      if (cancel) {
+        try {
+          engine.cancel(this.sessionId);
+        } catch (_) {
+          // The engine may still be starting or have already completed.
+        }
+      }
+      try {
+        engine.shutdown();
+      } catch (_) {
+        // The speech service may have already reclaimed the engine.
+      }
+    }
   }
 
   private async releaseCapturer(): Promise<void> {
@@ -255,37 +317,6 @@ export class OfflineSpeechInput {
       await capturer.release();
     } catch (_) {
       // Keep the original recognition result or error.
-    }
-  }
-
-  private releaseEngine(engine: speechRecognizer.SpeechRecognitionEngine | undefined, sessionId: string): void {
-    this.clearCleanupTimer();
-    if (engine) {
-      try {
-        engine.shutdown();
-      } catch (_) {
-        // The speech service can already have reclaimed the engine.
-      }
-    }
-    if (this.engine === engine) {
-      this.engine = undefined;
-      this.sessionId = sessionId === this.sessionId ? '' : this.sessionId;
-    }
-  }
-
-  private scheduleEngineCleanup(engine: speechRecognizer.SpeechRecognitionEngine, sessionId: string): void {
-    this.clearCleanupTimer();
-    this.cleanupTimer = setTimeout(() => {
-      if (this.engine === engine && this.sessionId === sessionId) {
-        this.releaseEngine(engine, sessionId);
-      }
-    }, 1200);
-  }
-
-  private clearCleanupTimer(): void {
-    if (this.cleanupTimer !== -1) {
-      clearTimeout(this.cleanupTimer);
-      this.cleanupTimer = -1;
     }
   }
 }

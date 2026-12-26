@@ -14,17 +14,12 @@ export class ChatVoiceController {
   private state: ChatPageState;
   private uiContext: UIContext;
   private actions: ChatVoiceActions;
-  private voiceStartPending: boolean = false;
-  private voiceHoldActive: boolean = false;
-  private voiceHoldReleased: boolean = false;
   private draftVoiceHoldTimer: number = -1;
   private draftVoiceHoldActive: boolean = false;
   private voiceTouchStartY: number = -1;
   private voiceGestureCanceled: boolean = false;
   private readonly voiceCancelThreshold: number = 80;
-  private voiceDiscardOnComplete: boolean = false;
-  private voiceText: string = '';
-  private readonly voiceInput: OfflineSpeechInput = new OfflineSpeechInput();
+  private voiceInput: OfflineSpeechInput | undefined;
 
   constructor(state: ChatPageState, uiContext: UIContext, actions: ChatVoiceActions) {
     this.state = state;
@@ -33,7 +28,7 @@ export class ChatVoiceController {
   }
 
   toggleVoiceMode(): void {
-    if (this.voiceStartPending || this.state.voiceListening) {
+    if (this.voiceInput) {
       return;
     }
     this.uiContext.getFocusController().clearFocus();
@@ -95,7 +90,7 @@ export class ChatVoiceController {
       return;
     }
     if (event.type === TouchType.Move) {
-      if (this.draftVoiceHoldActive || this.voiceHoldActive || this.voiceStartPending) {
+      if (this.draftVoiceHoldActive || this.state.voiceListening) {
         this.updateVoiceTouch(event);
       }
       return;
@@ -155,123 +150,98 @@ export class ChatVoiceController {
     }
   }
 
-  private async startVoiceHold(): Promise<void> {
-    if (this.voiceHoldActive || this.voiceStartPending || this.state.voiceListening ||
-      this.state.chatLoading || this.state.sidebarMutationBusy || this.actions.attachmentsBusy()) {
+  private startVoiceHold(): void {
+    if (this.voiceInput || !this.state.pageVisible || this.state.chatLoading ||
+      this.state.sidebarMutationBusy || this.actions.attachmentsBusy()) {
       return;
     }
     this.uiContext.getFocusController().clearFocus();
-    this.voiceHoldActive = true;
-    this.voiceHoldReleased = false;
-    this.voiceDiscardOnComplete = false;
+    const input = new OfflineSpeechInput();
+    this.voiceInput = input;
+    this.state.voicePreparing = true;
     this.state.voiceListening = true;
     this.state.voiceCancelArmed = false;
     this.state.voiceLevel = 0;
-    this.voiceText = '';
-    this.voiceStartPending = true;
-    try {
-      const context = this.uiContext.getHostContext() as common.UIAbilityContext;
-      const started: boolean = await this.voiceInput.start(context, {
-        onLevel: (level: number): void => {
-          if (this.state.voiceListening) {
-            this.state.voiceLevel = level;
-          }
-        },
-        onPartial: (text: string): void => {
-          if (text.trim().length > 0) {
-            this.voiceText = text.slice(0, 20000);
-          }
-        },
-        onFinal: (text: string): void => {
-          this.voiceText = text.slice(0, 20000);
-        },
-        onComplete: (): void => {
-          this.finishVoiceRecognition();
-        },
-        onError: (message: string): void => {
-          this.state.voiceListening = false;
-          this.voiceStartPending = false;
-          this.voiceHoldActive = false;
-          this.voiceText = '';
+
+    // Partial results revise one clause. Only final clauses become a stable
+    // prefix. Some engines also repeat that prefix in their last result.
+    let confirmed: string = '';
+    let partial: string = '';
+    const transcript = (text: string): string =>
+      (text.startsWith(confirmed) ? text : confirmed + text).slice(0, 20000);
+    const context = this.uiContext.getHostContext() as common.UIAbilityContext;
+    input.start(context, {
+      onRecording: (): void => {
+        if (this.voiceInput === input) {
+          this.state.voicePreparing = false;
+        }
+      },
+      onLevel: (level: number): void => {
+        if (this.voiceInput === input && this.state.voiceListening) {
+          this.state.voiceLevel = level;
+        }
+      },
+      onPartial: (text: string): void => {
+        if (text.trim().length > 0) {
+          partial = text;
+        }
+      },
+      onFinal: (text: string): void => {
+        if (text.trim().length > 0) {
+          confirmed = transcript(text);
+          partial = '';
+        }
+      },
+      onComplete: (): void => {
+        if (this.voiceInput !== input) {
+          return;
+        }
+        this.resetVoiceHold();
+        const text: string = transcript(partial).trim();
+        if (text.length > 0) {
+          this.actions.sendMessage(text);
+        } else {
+          this.actions.notify('没有识别到语音内容');
+        }
+      },
+      onError: (message: string): void => {
+        if (this.voiceInput === input) {
+          this.resetVoiceHold();
           this.actions.notify(message);
         }
-      });
-      if (started && (!this.state.pageVisible || this.voiceHoldReleased)) {
-        this.state.voiceListening = false;
-        await this.voiceInput.stop();
       }
-    } finally {
-      this.voiceStartPending = false;
-    }
+    });
   }
 
   private endVoiceHold(): void {
-    if (!this.voiceHoldActive) {
+    if (!this.state.voiceListening) {
       return;
     }
-    this.voiceHoldActive = false;
-    this.voiceHoldReleased = true;
-    const wasListening: boolean = this.state.voiceListening;
     this.state.voiceListening = false;
+    this.state.voicePreparing = false;
     this.state.voiceCancelArmed = false;
-    if (this.voiceStartPending) {
-      return;
-    }
-    if (wasListening) {
-      this.voiceInput.stop();
-    }
+    this.voiceInput?.stop();
   }
 
   private cancelVoiceHold(): void {
-    if (!this.voiceHoldActive && !this.voiceStartPending && !this.state.voiceListening) {
-      this.endVoiceTouch();
-      return;
+    if (this.state.voiceListening) {
+      this.stopVoiceInput();
+      this.actions.notify('已取消语音输入');
     }
-    this.voiceDiscardOnComplete = true;
-    this.state.voiceListening = false;
-    this.voiceHoldActive = false;
-    this.voiceHoldReleased = true;
-    this.voiceStartPending = false;
-    this.state.voiceCancelArmed = false;
-    this.voiceText = '';
-    this.voiceInput.cancel();
-    this.actions.notify('已取消语音输入');
   }
 
-  private finishVoiceRecognition(): void {
+  private resetVoiceHold(): void {
+    this.voiceInput = undefined;
+    this.state.voicePreparing = false;
     this.state.voiceListening = false;
-    this.voiceStartPending = false;
-    this.voiceHoldActive = false;
-    this.state.voiceCancelArmed = false;
-    this.voiceTouchStartY = -1;
-    const text: string = this.voiceText.trim();
-    const discard: boolean = this.voiceDiscardOnComplete;
-    this.voiceText = '';
-    if (discard) {
-      this.voiceDiscardOnComplete = false;
-      return;
-    }
-    if (text.length === 0) {
-      this.actions.notify('没有识别到语音内容');
-      return;
-    }
-    this.actions.sendMessage(text);
+    this.draftVoiceHoldActive = false;
+    this.endVoiceTouch();
   }
 
   stopVoiceInput(): void {
     this.clearDraftVoiceHoldTimer();
-    this.draftVoiceHoldActive = false;
-    this.voiceTouchStartY = -1;
-    this.voiceGestureCanceled = false;
-    this.state.voiceCancelArmed = false;
-    this.voiceDiscardOnComplete = true;
-    this.voiceStartPending = false;
-    this.voiceHoldActive = false;
-    this.voiceHoldReleased = true;
-    this.state.voiceListening = false;
-    if (this.voiceInput.isListening()) {
-      this.voiceInput.stop();
-    }
-    this.voiceText = '';
+    const input = this.voiceInput;
+    this.resetVoiceHold();
+    input?.cancel();
   }
 }

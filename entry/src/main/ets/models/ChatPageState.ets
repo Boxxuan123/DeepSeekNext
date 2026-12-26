@@ -39,6 +39,7 @@ export class ChatPageState {
   @Track selectionText: string = '';
   @Track voiceMode: boolean = false;
   @Track voiceListening: boolean = false;
+  @Track voicePreparing: boolean = false;
   @Track voiceCancelArmed: boolean = false;
   @Track voiceLevel: number = 0;
   @Track renameTitle: string = '';
